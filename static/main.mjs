@@ -23,6 +23,7 @@ export class ControlSocket {
   #recvQueue;
   #endPromise;
   #fileMap;
+  #chanIdCounter;
 
   constructor(pc, dh, pubkey) {
     this.#pc = pc;
@@ -34,6 +35,8 @@ export class ControlSocket {
     };
     this.#checkPubkey = pubkey ? uint8Array(pubkey) : null;
     this.#fileMap = new Map();
+    this.#chanIdCounter = 10;
+    if (this.#pc.localDescription.type === "answer") this.#chanIdCounter++;
   }
 
   async start() {
@@ -145,7 +148,8 @@ export class ControlSocket {
   async sendFile(metadata, stream) {
     const cipher = new Cipher(this.#key);
     const id = window.crypto.randomUUID();
-    const channelId = Math.floor(Math.random() * 65534);
+    const channelId = this.#chanIdCounter;
+    this.#chanIdCounter += 2;
     const writable = new DataChannelBackPressureWritableStream(
       this.#pc,
       channelId,
