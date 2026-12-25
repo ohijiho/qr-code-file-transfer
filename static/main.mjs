@@ -1,4 +1,10 @@
-import { uint8Array, base64ToBytes, bytesToBase64, taeq } from "./util.mjs";
+import {
+  uint8Array,
+  base64ToBytes,
+  bytesToBase64,
+  taeq,
+  textEncoder,
+} from "./util.mjs";
 import {
   ByteSplitStream,
   ChunkwiseJSONParseStream,
@@ -88,16 +94,21 @@ export class ControlSocket {
     }
   }
 
-  async #genProof(challenge) {
-    const key = uint8Array(
-      await window.crypto.subtle.exportKey("raw", this.#key),
-    );
-    challenge = uint8Array(challenge);
-    const buf = new Uint8Array(key.byteLength + challenge.byteLength);
-    buf.set(key, 0);
-    buf.set(challenge, key.byteLength);
+  /**
+   * The proof covers the role of the side sending it, so the two ends always
+   * send different hashes and a proof echoed back to its sender is rejected.
+   */
+  async #genProof(role, hostPubkey, guestPubkey, challenge) {
+    const key = await window.crypto.subtle.exportKey("raw", this.#key);
+    const data = await new Blob([
+      textEncoder.encode(`qr-code-file-transfer handshake ${role}\0`),
+      key,
+      hostPubkey,
+      guestPubkey,
+      challenge,
+    ]).arrayBuffer();
 
-    return uint8Array(await window.crypto.subtle.digest("SHA-256", buf));
+    return uint8Array(await window.crypto.subtle.digest("SHA-256", data));
   }
 
   async #handshake() {
@@ -111,7 +122,8 @@ export class ControlSocket {
     const reader = readable.getReader();
     const writer = writable.getWriter();
 
-    await writer.write(await this.#dh.publicKey);
+    const myPk = uint8Array(await this.#dh.publicKey);
+    await writer.write(myPk);
     const pk = uint8Array((await reader.read()).value);
 
     if (this.#checkPubkey && !taeq(pk, this.#checkPubkey))
@@ -128,13 +140,27 @@ export class ControlSocket {
     const myChallenge = window.crypto.getRandomValues(new Uint8Array(32));
     await writer.write(myChallenge);
 
-    const { value: peerChallenge } = await reader.read();
+    const peerChallenge = uint8Array((await reader.read()).value);
+    if (peerChallenge.byteLength !== myChallenge.byteLength)
+      throw new Error("invalid challenge");
 
-    await writer.write(await this.#genProof(peerChallenge));
+    // The guest is the side that got the host's public key from the QR code.
+    const isGuest = this.#checkPubkey !== null;
+    const [myRole, peerRole] = isGuest ? ["guest", "host"] : ["host", "guest"];
+    const [hostPk, guestPk] = isGuest ? [pk, myPk] : [myPk, pk];
+
+    await writer.write(
+      await this.#genProof(myRole, hostPk, guestPk, peerChallenge),
+    );
 
     const { value: peerResponse } = await reader.read();
 
-    if (!taeq(uint8Array(peerResponse), await this.#genProof(myChallenge)))
+    if (
+      !taeq(
+        uint8Array(peerResponse),
+        await this.#genProof(peerRole, hostPk, guestPk, myChallenge),
+      )
+    )
       throw new Error("challenge failed");
 
     await writer.close();
