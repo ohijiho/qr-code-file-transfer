@@ -82,14 +82,14 @@ class ChunkwiseChecksumStream extends WritableStream {
       abort = reject;
     });
     super({
-      async write(chunk, controller) {
+      async write(chunk) {
         chunk = uint8Array(chunk);
         const b = new Uint8Array(d.byteLength + chunk.byteLength);
         b.set(d, 0);
         b.set(chunk, d.byteLength);
-        d = await window.crypto.subtle.digest("SHA-256", b);
+        d = uint8Array(await window.crypto.subtle.digest("SHA-256", b));
       },
-      close(controller) {
+      close() {
         setResult(d);
       },
       abort,

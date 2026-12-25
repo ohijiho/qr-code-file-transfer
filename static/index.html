@@ -129,7 +129,8 @@
               }),
             )
             .pipeThrough(new ToUint8ArrayStream())
-            .pipeTo(fileStream);
+            .pipeTo(fileStream)
+            .catch(log);
         }
       })().catch((err) => {
         log(err);

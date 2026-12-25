@@ -282,6 +282,7 @@ export class DataChannelBackPressureWritableStream extends WritableStream {
       },
       close: async () => {
         try {
+          await this.#waitCredit();
           await this.#writer.write("EOF");
         } catch (e) {
           await this.#writer.abort(e);
@@ -328,14 +329,7 @@ export class DataChannelBackPressureWritableStream extends WritableStream {
   /** @param {Uint8Array} chunk */
   async #write(chunk) {
     while (chunk.byteLength !== 0) {
-      if (this.#credit === 0) {
-        await Promise.race([
-          new Promise((resolve) => {
-            this.#resolveCredit = resolve;
-          }),
-          this.#writer.closed,
-        ]);
-      }
+      await this.#waitCredit();
 
       const msgSize = Math.min(
         chunk.byteLength,
@@ -351,6 +345,17 @@ export class DataChannelBackPressureWritableStream extends WritableStream {
 
       await this.#writer.write(msg);
       this.#credit -= msgSize;
+    }
+  }
+
+  async #waitCredit() {
+    if (this.#credit === 0) {
+      await Promise.race([
+        new Promise((resolve) => {
+          this.#resolveCredit = resolve;
+        }),
+        this.#writer.closed,
+      ]);
     }
   }
 
