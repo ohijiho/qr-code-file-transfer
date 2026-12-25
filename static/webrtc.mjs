@@ -214,8 +214,11 @@ export class DataChannelDuplex {
         };
 
         dc.onclose = () => {
-          controller.close();
-          this.#removeListener();
+          try {
+            controller.close();
+          } finally {
+            this.#removeListener();
+          }
         };
       },
       cancel: () => {
