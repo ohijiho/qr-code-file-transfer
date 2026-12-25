@@ -23,12 +23,12 @@ export class ByteSplitStream extends TransformStream {
             off += x.byteLength;
           }
           b.set(
-            off,
             new Uint8Array(
               chunk.buffer,
               chunk.byteOffset,
               chunk.byteOffset + i,
             ),
+            off,
           );
           controller.enqueue(b);
           buf.splice(0, buf.length);
