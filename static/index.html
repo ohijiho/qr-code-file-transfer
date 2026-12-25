@@ -27,16 +27,16 @@
       import { Host } from "./webrtc.mjs";
       import { ControlSocket } from "./main.mjs";
 
+      const input = document.getElementById("input");
+      const output = document.getElementById("output");
+
+      function log(msg) {
+        const text = document.createElement("p");
+        text.innerText = msg;
+        output.appendChild(text);
+      }
+
       (async () => {
-        const input = document.getElementById("input");
-        const output = document.getElementById("output");
-
-        function log(msg) {
-          const text = document.createElement("p");
-          text.innerText = msg;
-          output.appendChild(text);
-        }
-
         document.forms[0].addEventListener("submit", (e) => {
           e.preventDefault();
         });
@@ -135,7 +135,9 @@
             .pipeThrough(new ToUint8ArrayStream())
             .pipeTo(fileStream);
         }
-      })();
+      })().catch((err) => {
+        log(err);
+      });
     </script>
   </body>
 </html>

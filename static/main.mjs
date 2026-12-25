@@ -91,14 +91,18 @@ export class ControlSocket {
     }
   }
 
-  async #genProof(challenge) {
+  async #genProof(pubkey, challenge) {
     const key = uint8Array(
       await window.crypto.subtle.exportKey("raw", this.#key),
     );
+    const pk = uint8Array(pubkey);
     challenge = uint8Array(challenge);
-    const buf = new Uint8Array(key.byteLength + challenge.byteLength);
+    const buf = new Uint8Array(
+      key.byteLength + pk.byteLength + challenge.byteLength,
+    );
     buf.set(key, 0);
-    buf.set(challenge, key.byteLength);
+    buf.set(pk, key.byteLength);
+    buf.set(challenge, key.byteLength + pk.byteLength);
 
     return uint8Array(await window.crypto.subtle.digest("SHA-256", buf));
   }
@@ -133,11 +137,16 @@ export class ControlSocket {
 
     const { value: peerChallenge } = await reader.read();
 
-    await writer.write(await this.#genProof(peerChallenge));
+    await writer.write(await this.#genProof(pk, peerChallenge));
 
     const { value: peerResponse } = await reader.read();
 
-    if (!taeq(uint8Array(peerResponse), await this.#genProof(myChallenge)))
+    if (
+      !taeq(
+        uint8Array(peerResponse),
+        await this.#genProof(await this.#dh.publicKey, myChallenge),
+      )
+    )
       throw new Error("challenge failed");
 
     await writer.close();
