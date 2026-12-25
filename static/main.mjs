@@ -159,10 +159,12 @@ export class ControlSocket {
     const id = window.crypto.randomUUID();
     const channelId = this.#chanIdCounter;
     this.#chanIdCounter += 2;
+
     const writable = new DataChannelBackPressureWritableStream(
       this.#pc,
       channelId,
     );
+
     await this.#writer.write({
       type: "sendFile",
       id,
@@ -170,10 +172,24 @@ export class ControlSocket {
       metadata,
       iv: bytesToBase64(cipher.iv),
     });
-    const [s1, s2] = stream.tee();
+
     const cksumS = new ChecksumStream();
-    const checksumSent = s2
-      .pipeTo(cksumS)
+    const cksumWriter = cksumS.getWriter();
+
+    const ts = new TransformStream({
+      transform: async (chunk, controller) => {
+        await cksumWriter.write(chunk);
+        controller.enqueue(chunk);
+      },
+      flush: async () => {
+        await cksumWriter.close();
+      },
+    });
+
+    return stream
+      .pipeThrough(ts)
+      .pipeThrough(cipher.createEncryptStream())
+      .pipeTo(writable)
       .then(() => cksumS.digest)
       .then((checksum) =>
         this.#writer.write({
@@ -182,13 +198,6 @@ export class ControlSocket {
           checksum: bytesToBase64(checksum),
         }),
       );
-    const fileSent = s1
-      .pipeThrough(cipher.createEncryptStream())
-      .pipeTo(writable);
-    return {
-      fileSent,
-      checksumSent,
-    };
   }
 
   async recvFile() {
@@ -200,17 +209,22 @@ export class ControlSocket {
       this.#pc,
       d.channelId,
     );
+
     const cipher = new Cipher(this.#key);
     cipher.initDecrypt(base64ToBytes(d.iv));
-    const [s1, s2] = readable.pipeThrough(cipher.createDecryptStream()).tee();
+
     const cksumS = new ChecksumStream();
-    const cp = s2.pipeTo(cksumS).then(() => cksumS.digest);
+    const cksumWriter = cksumS.getWriter();
+
     const ts = new TransformStream({
-      async flush() {
-        const [a, b] = await Promise.all([
-          cp.then(uint8Array),
-          base64ToBytes(await d.checksum),
-        ]);
+      transform: async (chunk, controller) => {
+        await cksumWriter.write(chunk);
+        controller.enqueue(chunk);
+      },
+      flush: async () => {
+        await cksumWriter.close();
+        const a = uint8Array(await cksumS.digest);
+        const b = base64ToBytes(await d.checksum);
         if (!taeq(a, b)) {
           throw new Error(
             `wrong checksum: '${bytesToBase64(a)}' != '${bytesToBase64(b)}'`,
@@ -218,7 +232,7 @@ export class ControlSocket {
         }
       },
     });
-    s1.pipeTo(ts.writable).catch(() => {});
+    readable.pipeThrough(cipher.createDecryptStream()).pipeThrough(ts);
     return {
       metadata: d.metadata,
       readable: ts.readable,

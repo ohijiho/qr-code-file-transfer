@@ -106,11 +106,7 @@
 
           await Promise.all(
             [...input.files].map(async (file) => {
-              const { fileSent, checksumSent } = await s.sendFile(
-                { name: file.name },
-                file.stream(),
-              );
-              await Promise.all([fileSent, checksumSent]);
+              await s.sendFile({ name: file.name }, file.stream());
             }),
           );
 
