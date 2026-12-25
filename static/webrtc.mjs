@@ -402,7 +402,7 @@ export class DataChannelBackPressureReadableStream extends ReadableStream {
       {
         pull: async (controller) => {
           try {
-            if (this.#credit < controller.desiredSize) {
+            if (this.#credit < controller.desiredSize * 0.5) {
               await this.#sendCredit(controller.desiredSize - this.#credit);
             }
 
