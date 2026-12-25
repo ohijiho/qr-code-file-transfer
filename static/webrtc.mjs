@@ -10,7 +10,7 @@ class HTTPError extends Error {
 
 function createRTCPeerConnection() {
   return new RTCPeerConnection({
-    iceServers: [],
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
   });
 }
 
@@ -93,7 +93,7 @@ async function establishRTCPeerConnection(url, isOfferer) {
     };
 
     pc.onicecandidateerror = (err) => {
-      reject(err);
+      console.error(err);
     };
 
     ws.onerror = (err) => {
