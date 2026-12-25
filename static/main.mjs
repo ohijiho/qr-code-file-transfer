@@ -1,157 +1,72 @@
-import {
-  InfiniteBufferedChannel,
-  uint8Array,
-  base64ToBytes,
-  bytesToBase64,
-  taeq,
-} from "./util.mjs";
+import { uint8Array, base64ToBytes, bytesToBase64, taeq } from "./util.mjs";
 import {
   ByteSplitStream,
   ChunkwiseJSONParseStream,
   NullSeparatedJSONStringifyStream,
   ChecksumStream,
 } from "./stream.mjs";
-import { DH, Cipher } from "./crypto.mjs";
+import { Cipher } from "./crypto.mjs";
 import {
-  Host,
-  Relay,
-  RelayReadableStream,
-  RelayWritableStream,
-} from "./api.mjs";
-
-export class CipherSocket {
-  #cipher;
-  #enc;
-  #dec;
-  #loc;
-  #sendLoopPromise;
-  #recvLoopPromise;
-  #closed;
-
-  constructor(cipher, loc) {
-    this.#cipher = cipher;
-    this.#enc = cipher.createEncryptStream();
-    this.#dec = cipher.createDecryptStream();
-    this.#loc = loc;
-  }
-
-  start() {
-    this.#sendLoopPromise = this.#sendLoop();
-    this.#recvLoopPromise = this.#recvLoop();
-    this.#closed = Promise.all([this.#sendLoopPromise, this.#recvLoopPromise]);
-  }
-
-  async closed() {
-    return this.#closed;
-  }
-
-  async #sendLoop() {
-    await this.#enc.readable.pipeTo(new RelayWritableStream(this.#loc));
-  }
-
-  async #recvLoop() {
-    await new RelayReadableStream(this.#loc).pipeTo(this.#dec.writable);
-  }
-
-  get writable() {
-    return this.#enc.writable;
-  }
-
-  get readable() {
-    return this.#dec.readable;
-  }
-}
+  DataChannelBackPressureReadableStream,
+  DataChannelBackPressureWritableStream,
+  DataChannelDuplex,
+} from "./webrtc.mjs";
 
 export class ControlSocket {
-  #loc;
+  /** @type RTCPeerConnection */
+  #pc;
   #dh;
   #key;
   #checkPubkey;
-  #cipher;
-  #cipherSocket;
   #writer;
-  #reader;
+  #readable;
+  #recvQueue;
   #endPromise;
-  #hbflag;
-  #hbinterval;
-  #hbTimeout;
   #fileMap;
-  #recvFileQueue;
-  #challenge;
 
-  constructor(loc, dh, pubkey) {
-    this.#loc = loc;
+  constructor(pc, dh, pubkey) {
+    this.#pc = pc;
     this.#dh = dh;
-    this.#hbTimeout = 30000;
-    this.#recvFileQueue = new InfiniteBufferedChannel();
-    this.#checkPubkey = uint8Array(pubkey);
+    const queue = new TransformStream();
+    this.#recvQueue = {
+      reader: queue.readable.getReader(),
+      writer: queue.writable.getWriter(),
+    };
+    this.#checkPubkey = pubkey ? uint8Array(pubkey) : null;
     this.#fileMap = new Map();
   }
 
   async start() {
-    await this.#handshake();
-
-    this.#cipherSocket = new CipherSocket(this.#cipher, this.#loc);
+    const cipher = await this.#handshake();
+    const dc = this.#pc.createDataChannel("control", {
+      negotiated: true,
+      id: 1,
+    });
+    const duplex = new DataChannelDuplex(dc);
 
     const sendStream = new NullSeparatedJSONStringifyStream();
     this.#writer = sendStream.writable.getWriter();
-    this.#reader = this.#cipherSocket.readable
+    this.#readable = duplex.readable
+      .pipeThrough(cipher.createDecryptStream())
       .pipeThrough(new ByteSplitStream(0))
-      .pipeThrough(new ChunkwiseJSONParseStream())
-      .getReader();
+      .pipeThrough(new ChunkwiseJSONParseStream());
     this.#endPromise = Promise.all([
-      sendStream.readable.pipeTo(this.#cipherSocket.writable),
+      sendStream.readable
+        .pipeThrough(cipher.createEncryptStream())
+        .pipeTo(duplex.writable),
       this.#recvLoop(),
     ]);
-
-    this.#cipherSocket.start();
-
-    this.#hbinterval = setInterval(() => this.#hbHandler(), this.#hbTimeout);
-
-    const challenge = window.crypto.randomUUID();
-    this.#send({
-      type: "challenge",
-      challenge,
-    });
-    await new Promise((resolve, reject) => {
-      this.#challenge = {
-        challenge,
-        resolve,
-        reject,
-      };
-    });
-  }
-
-  async #send(obj) {
-    this.#hbflag = false;
-    await this.#writer.write(obj);
-  }
-
-  async #hbHandler() {
-    if (this.#hbflag) {
-      clearInterval(this.#hbinterval);
-      await this.#writer.write({
-        type: "heartbeat",
-      });
-      this.#hbinterval = setInterval(() => this.#hbHandler(), this.#hbTimeout);
-    }
-
-    this.#hbflag = true;
   }
 
   async #recvLoop() {
-    for (;;) {
-      const { value: obj, done } = await this.#reader.read();
-      if (done) break;
+    for await (const obj of this.#readable.values()) {
       switch (obj.type) {
-        case "heartbeat":
-          break;
         case "sendFile":
           if (this.#fileMap.has(obj.id))
             throw new Error(`duplicate id: ${obj.id}`);
           const d = {
             metadata: obj.metadata,
-            loc: obj.loc,
+            channelId: obj.channelId,
             iv: obj.iv,
             checksum: undefined,
             resolveChecksum: undefined,
@@ -160,28 +75,12 @@ export class ControlSocket {
             d.resolveChecksum = resolve;
           });
           this.#fileMap.set(obj.id, d);
-          this.#recvFileQueue.send(obj.id);
+          await this.#recvQueue.writer.write(obj.id);
           break;
         case "checksum":
           const file = this.#fileMap.get(obj.id);
           if (!file) throw new Error(`no such id: ${obj.id}`);
           file.resolveChecksum(obj.checksum);
-          break;
-        case "challenge":
-          await this.#send({
-            type: "challengeResponse",
-            response: obj.challenge,
-          });
-          break;
-        case "challengeResponse":
-          if (!this.#challenge) break;
-          if (this.#challenge.challenge != obj.response) {
-            this.#challenge.reject(new Error("challenge failed"));
-          }
-          this.#challenge.resolve();
-          // At least one knows the other's public key from the QR code,
-          // and generates the correct symmetric key.
-          // This challenge checks if the two are sharing the same key.
           break;
         default:
           throw new Error(`unknown command: ${obj.type}`);
@@ -189,51 +88,90 @@ export class ControlSocket {
     }
   }
 
+  async #genProof(challenge) {
+    const key = uint8Array(
+      await window.crypto.subtle.exportKey("raw", this.#key),
+    );
+    challenge = uint8Array(challenge);
+    const buf = new Uint8Array(key.byteLength + challenge.byteLength);
+    buf.set(key, 0);
+    buf.set(challenge, key.byteLength);
+
+    return uint8Array(await window.crypto.subtle.digest("SHA-256", buf));
+  }
+
   async #handshake() {
-    const [, pk] = await Promise.all([
-      Relay.send(this.#loc, await this.#dh.publicKey),
-      Relay.recv(this.#loc).then(uint8Array),
-    ]);
+    const dc = this.#pc.createDataChannel("handshake", {
+      negotiated: true,
+      id: 0,
+    });
+
+    const { readable, writable } = new DataChannelDuplex(dc);
+
+    const reader = readable.getReader();
+    const writer = writable.getWriter();
+
+    await writer.write(await this.#dh.publicKey);
+    const pk = uint8Array((await reader.read()).value);
+
     if (this.#checkPubkey && !taeq(pk, this.#checkPubkey))
       throw new Error("wrong public key");
+
     this.#key = await this.#dh.deriveKey(pk);
-    this.#cipher = new Cipher(this.#key);
-    const [, iv] = await Promise.all([
-      Relay.send(this.#loc, this.#cipher.iv),
-      Relay.recv(this.#loc),
-    ]);
-    this.#cipher.initDecrypt(iv);
+    const cipher = new Cipher(this.#key);
+
+    await writer.write(cipher.iv);
+
+    const { value: iv } = await reader.read();
+    cipher.initDecrypt(iv);
+
+    const myChallenge = window.crypto.getRandomValues(new Uint8Array(32));
+    await writer.write(myChallenge);
+
+    const { value: peerChallenge } = await reader.read();
+
+    await writer.write(await this.#genProof(peerChallenge));
+
+    const { value: peerResponse } = await reader.read();
+
+    if (!taeq(uint8Array(peerResponse), await this.#genProof(myChallenge)))
+      throw new Error("challenge failed");
+
+    await writer.close();
+
+    return cipher;
   }
 
   async sendFile(metadata, stream) {
-    const loc = await Host.connect();
     const cipher = new Cipher(this.#key);
     const id = window.crypto.randomUUID();
-    await Promise.all([
-      this.#send({
-        type: "sendFile",
-        id,
-        metadata,
-        loc,
-        iv: bytesToBase64(cipher.iv),
-      }),
-      Relay.open(loc),
-    ]);
-    const sock = new CipherSocket(cipher, loc);
+    const channelId = Math.floor(Math.random() * 65534);
+    const writable = new DataChannelBackPressureWritableStream(
+      this.#pc,
+      channelId,
+    );
+    await this.#writer.write({
+      type: "sendFile",
+      id,
+      channelId,
+      metadata,
+      iv: bytesToBase64(cipher.iv),
+    });
     const [s1, s2] = stream.tee();
     const cksumS = new ChecksumStream();
     const checksumSent = s2
       .pipeTo(cksumS)
       .then(() => cksumS.digest)
       .then((checksum) =>
-        this.#send({
+        this.#writer.write({
           type: "checksum",
           id,
           checksum: bytesToBase64(checksum),
         }),
       );
-    const fileSent = s1.pipeTo(sock.writable).then(() => sock.closed());
-    sock.start();
+    const fileSent = s1
+      .pipeThrough(cipher.createEncryptStream())
+      .pipeTo(writable);
     return {
       fileSent,
       checksumSent,
@@ -241,34 +179,33 @@ export class ControlSocket {
   }
 
   async recvFile() {
-    const id = await this.#recvFileQueue.recv();
+    const { value: id } = await this.#recvQueue.reader.read();
     const d = this.#fileMap.get(id);
-    await Relay.open(d.loc);
+    if (!d) throw new Error(`no such id: ${id}`);
+
+    const readable = new DataChannelBackPressureReadableStream(
+      this.#pc,
+      d.channelId,
+    );
     const cipher = new Cipher(this.#key);
     cipher.initDecrypt(base64ToBytes(d.iv));
-    const sock = new CipherSocket(cipher, d.loc);
-    const { ThroughputStream } = await import("./stream.mjs");
-    const [s1, s2] = sock.readable.tee();
+    const [s1, s2] = readable.pipeThrough(cipher.createDecryptStream()).tee();
     const cksumS = new ChecksumStream();
     const cp = s2.pipeTo(cksumS).then(() => cksumS.digest);
     const ts = new TransformStream({
-      start() {},
-      async flush(controller) {
+      async flush() {
         const [a, b] = await Promise.all([
           cp.then(uint8Array),
           base64ToBytes(await d.checksum),
         ]);
         if (!taeq(a, b)) {
-          const err = new Error(
+          throw new Error(
             `wrong checksum: '${bytesToBase64(a)}' != '${bytesToBase64(b)}'`,
           );
-          controller.error(err);
-          return;
         }
       },
     });
     s1.pipeTo(ts.writable).catch(() => {});
-    sock.start();
     return {
       metadata: d.metadata,
       readable: ts.readable,

@@ -40,35 +40,6 @@ export class Queue {
   }
 }
 
-export class InfiniteBufferedChannel {
-  #buf;
-  #waiters;
-
-  constructor() {
-    this.#buf = new Queue();
-    this.#waiters = new Queue();
-  }
-
-  send(value) {
-    if (this.#waiters.isEmpty()) {
-      this.#buf.enqueue(value);
-      return;
-    }
-
-    this.#waiters.dequeue()(value);
-  }
-
-  async recv() {
-    if (this.#buf.isEmpty()) {
-      return new Promise((resolve) => {
-        this.#waiters.enqueue(resolve);
-      });
-    }
-
-    return this.#buf.dequeue();
-  }
-}
-
 export function base64ToBytes(base64) {
   const binString = atob(base64);
   return Uint8Array.from(binString, (m) => m.charCodeAt(0));

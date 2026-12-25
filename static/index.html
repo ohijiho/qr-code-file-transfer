@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>QR Code File Transfer</title>
-    <script src="./vendor/qrcode.min.js"></script>
+    <script src="./vendor/qrcode.js"></script>
     <script src="./vendor/StreamSaver.js"></script>
   </head>
   <body>
@@ -24,7 +24,7 @@
       } from "./util.mjs";
       import { ToUint8ArrayStream, ThroughputStream } from "./stream.mjs";
       import { DH } from "./crypto.mjs";
-      import { Host, Relay } from "./api.mjs";
+      import { Host } from "./webrtc.mjs";
       import { ControlSocket } from "./main.mjs";
 
       (async () => {
@@ -44,15 +44,9 @@
         const dh = new DH();
 
         async function listen() {
-          const hid = await Host.open();
+          const wsurl = await Host.open();
 
-          const pw = btoa(
-            [...window.crypto.getRandomValues(new Uint8Array(24))].map((x) =>
-              String.fromCharCode(x),
-            ),
-          );
-
-          const href = `${window.location.origin}${window.location.pathname}?hid=${encodeURIComponent(hid)}&pubkey=${bytesToBase64(await dh.publicKey)}`;
+          const href = `${window.location.origin}${window.location.pathname}?wsurl=${encodeURIComponent(wsurl)}&pubkey=${bytesToBase64(await dh.publicKey)}`;
           const div = document.createElement("p");
           const link = document.createElement("a");
           link.href = href;
@@ -61,35 +55,16 @@
           output.appendChild(div);
 
           const qrcode = document.createElement("p");
-          new QRCode(qrcode, href);
+          new QRCode(qrcode, {
+            text: href,
+            correctLevel: QRCode.CorrectLevel.L,
+          });
           output.appendChild(qrcode);
 
-          try {
-            for (;;) {
-              const d = await Host.accept(hid);
-
-              if (d.ok) {
-                return {
-                  loc: d.location,
-                  pk: base64ToBytes(d.message),
-                };
-              }
-            }
-          } catch (e) {
-            switch (e.status) {
-              case 404:
-                break;
-              default:
-                throw e;
-            }
-          } finally {
-            try {
-              await Host.close(hid);
-            } catch (e) {}
-          }
+          return Host.accept(wsurl);
         }
 
-        const { loc, pk } = await (async () => {
+        const { pc, pk } = await (async () => {
           const qm = new Map(
             window.location.search
               .substring(1)
@@ -104,31 +79,22 @@
               }),
           );
 
-          if (qm.has("hid")) {
-            const hid = qm.get("hid");
-            const loc = await Host.connect(
-              hid,
-              bytesToBase64(await dh.publicKey),
-            );
+          if (qm.has("wsurl")) {
+            const wsurl = qm.get("wsurl");
+            const pc = await Host.connect(wsurl);
             return {
-              loc,
+              pc,
               pk: base64ToBytes(qm.get("pubkey")),
             };
           }
 
-          for (;;) {
-            const d = await listen();
-            if (d) {
-              return d;
-            }
-          }
+          const pc = await listen();
+          return { pc };
         })();
 
         log("connecting...");
 
-        await Relay.open(loc);
-
-        const s = new ControlSocket(loc, dh, pk);
+        const s = new ControlSocket(pc, dh, pk);
         await s.start();
 
         log("established");
@@ -136,8 +102,6 @@
         input.disabled = false;
 
         document.forms[0].addEventListener("submit", async () => {
-          if (!loc) return;
-
           const len = input.files.length;
 
           await Promise.all(

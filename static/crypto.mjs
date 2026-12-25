@@ -33,7 +33,7 @@ export class DH {
       },
       (await this.#key).privateKey,
       aes,
-      false,
+      true,
       ["encrypt", "decrypt"],
     );
   }
@@ -109,7 +109,6 @@ export class Cipher {
 
   createEncryptStream() {
     return new TransformStream({
-      start() {},
       transform: async (chunk, controller) => {
         chunk = uint8Array(chunk);
 
@@ -135,7 +134,6 @@ export class Cipher {
     let len = null;
     let remaining = 2;
     return new TransformStream({
-      start() {},
       transform: async (chunk, controller) => {
         if (chunk.byteLength === 0) return;
         buf.push(uint8Array(chunk));
