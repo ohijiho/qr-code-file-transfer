@@ -435,7 +435,7 @@ export class DataChannelBackPressureReadableStream extends ReadableStream {
    * @param {RTCPeerConnection} pc
    * @param {number} id
    */
-  constructor(pc, id, highWaterMark = 16 * 1024 * 1024) {
+  constructor(pc, id, highWaterMark = 2 * 1024 * 1024) {
     super(
       {
         pull: async (controller) => {
