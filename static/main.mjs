@@ -45,7 +45,7 @@ export class ControlSocket {
       negotiated: true,
       id: 1,
     });
-    const duplex = new DataChannelDuplex(dc);
+    const duplex = new DataChannelDuplex(this.#pc, dc);
 
     const sendStream = new NullSeparatedJSONStringifyStream();
     this.#writer = sendStream.writable.getWriter();
@@ -113,7 +113,7 @@ export class ControlSocket {
       id: 0,
     });
 
-    const { readable, writable } = new DataChannelDuplex(dc);
+    const { readable, writable } = new DataChannelDuplex(this.#pc, dc);
 
     const reader = readable.getReader();
     const writer = writable.getWriter();

@@ -172,15 +172,33 @@ export const Host = {
 };
 
 export class DataChannelDuplex {
+  #pc;
   #readable;
   #writable;
+  #connectionStateChangeHandler;
 
-  /** @param {RTCDataChannel} dc */
-  constructor(dc) {
+  /**
+   * @param {RTCPeerConnection} pc
+   * @param {RTCDataChannel} dc
+   * */
+  constructor(pc, dc) {
+    this.#pc = pc;
     const errorPromise = new Promise((_resolve, reject) => {
       dc.onerror = ({ error }) => {
         reject(error);
       };
+      this.#connectionStateChangeHandler = () => {
+        if (pc.connectionState === "failed")
+          reject(new Error("connection lost"));
+      };
+      pc.addEventListener(
+        "connectionstatechange",
+        this.#connectionStateChangeHandler,
+      );
+    });
+
+    errorPromise.finally(() => {
+      this.#removeListener();
     });
 
     let resolveBuffer = null;
@@ -193,6 +211,11 @@ export class DataChannelDuplex {
 
         dc.onmessage = ({ data }) => {
           controller.enqueue(data);
+        };
+
+        dc.onclose = () => {
+          controller.close();
+          this.#removeListener();
         };
       },
       cancel: () => {
@@ -239,6 +262,13 @@ export class DataChannelDuplex {
         dc.close();
       },
     });
+  }
+
+  #removeListener() {
+    this.#pc.removeEventListener(
+      "connectionstatechange",
+      this.#connectionStateChangeHandler,
+    );
   }
 
   /** @return ReadableStream */
@@ -307,7 +337,7 @@ export class DataChannelBackPressureWritableStream extends WritableStream {
     this.#dc.bufferedAmountLowThreshold =
       bufferedAmountLowThreshold ?? this.#maxMessageSize * 2;
 
-    this.#duplex = new DataChannelDuplex(this.#dc);
+    this.#duplex = new DataChannelDuplex(pc, this.#dc);
 
     this.#credit = 0;
 
@@ -419,6 +449,10 @@ export class DataChannelBackPressureReadableStream extends ReadableStream {
               return;
             }
 
+            if (!msg) {
+              throw new Error("Peer connection lost");
+            }
+
             if (typeof msg === "string")
               throw new Error(`Error from peer: ${msg}`);
 
@@ -450,7 +484,7 @@ export class DataChannelBackPressureReadableStream extends ReadableStream {
       negotiated: true,
       id,
     });
-    this.#duplex = new DataChannelDuplex(this.#dc);
+    this.#duplex = new DataChannelDuplex(pc, this.#dc);
     this.#reader = this.#duplex.readable.getReader();
     this.#writer = this.#duplex.writable.getWriter();
     this.#credit = 0;
